@@ -1,0 +1,33 @@
+# Go
+*.test
+*.out
+bin/
+coverage.*
+
+# Node / TS
+node_modules/
+dist/
+.next/
+
+# .NET
+**/bin/
+**/obj/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+
+# Env
+.env
+.env.*
+!.env.example
+
+# 
+gen/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
