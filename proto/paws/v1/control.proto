@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package paws.v1;
+
+// It is called by ingestion to check the API key.
+service AuthService {
+  rpc ValidateKey(ValidateKeyRequest) returns (ValidateKeyResponse);
+}
+
+message ValidateKeyRequest {
+  string api_key = 1;
+}
+
+message ValidateKeyResponse {
+  bool valid = 1;
+  string tenant_id = 2;
+  // Limit requests per second for this tenant (0 = default).
+  int32 rate_limit_rps = 3;
+}

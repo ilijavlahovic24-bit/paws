@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package paws.v1;
+
+import "paws/v1/usage.proto";
+
+service IngestionService {
+  // The tenant is determined from the API key in the "authorization" metadata header.
+  rpc Ingest(IngestRequest) returns (IngestResponse);
+}
+
+message IngestRequest {
+  repeated UsageEvent events = 1;
+}
+
+message RejectedEvent {
+  string event_id = 1;
+  string reason = 2;
+}
+
+message IngestResponse {
+  int32 accepted = 1;
+  repeated RejectedEvent rejected = 2;
+}
