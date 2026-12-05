@@ -33,7 +33,7 @@ func newKey(env string) (full, prefix string, hash []byte, err error) {
 	return "paws_" + env + "_" + prefix + "_" + secret, prefix, sum[:], nil
 }
 
-// parseKey razbija paws_<env>_<prefix>_<secret>.
+// parseKey splits the key into its components.
 func parseKey(key string) (prefix, secret string, err error) {
 	parts := strings.Split(key, "_")
 	if len(parts) != 4 || parts[0] != "paws" || parts[2] == "" || parts[3] == "" {
