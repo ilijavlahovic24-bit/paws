@@ -5,6 +5,7 @@ import (
 	"embed"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 
@@ -20,7 +21,11 @@ func main() {
 
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		log.Fatal("DATABASE_URL nije postavljen")
+		log.Fatal("DATABASE_URL not SET")
+	}
+	adminKey := os.Getenv("ADMIN_KEY")
+	if adminKey == "" {
+		log.Fatal("ADMIN_KEY not SET")
 	}
 
 	pool, err := pgxpool.New(ctx, dsn)
@@ -36,8 +41,19 @@ func main() {
 		log.Fatalf("migracije: %v", err)
 	}
 
-	log.Println("control-plane spreman")
-	<-ctx.Done()
+	srv := &http.Server{
+		Addr:    ":8091",
+		Handler: (&server{pool: pool, adminKey: adminKey, env: "live"}).routes(),
+	}
+	go func() {
+		<-ctx.Done()
+		srv.Shutdown(context.Background())
+	}()
+
+	log.Println("control-plane sluša na :8091")
+	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
 }
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
