@@ -1,3 +1,6 @@
 go 1.26.0
 
-use ./services/control-plane
+use (
+	./services/control-plane
+	./services/ingestion
+)
