@@ -3,4 +3,5 @@ go 1.26.0
 use (
 	./services/control-plane
 	./services/ingestion
+	./tools/loadgen
 )
