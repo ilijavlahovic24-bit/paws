@@ -3,6 +3,7 @@ module github.com/ilijavlahovic24-bit/paws/services/ingestion
 go 1.26.0
 
 require (
+	github.com/joho/godotenv v1.5.1 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/pierrec/lz4/v4 v4.1.34 // indirect
 	github.com/twmb/franz-go v1.22.4 // indirect

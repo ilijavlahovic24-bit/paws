@@ -10,22 +10,32 @@ import (
 	"os/signal"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/joho/godotenv"
 )
 
 //go:embed migrations/*.up.sql
 var migrationsFS embed.FS
 
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
 func main() {
+	godotenv.Load("../../.env")
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		log.Fatal("DATABASE_URL not SET")
+		log.Fatal("DATABASE_URL nije postavljen")
 	}
 	adminKey := os.Getenv("ADMIN_KEY")
 	if adminKey == "" {
-		log.Fatal("ADMIN_KEY not SET")
+		log.Fatal("ADMIN_KEY nije postavljen")
 	}
 
 	pool, err := pgxpool.New(ctx, dsn)
@@ -42,7 +52,7 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr:    ":8091",
+		Addr:    ":" + envOr("CONTROL_PLANE_PORT", "8091"),
 		Handler: (&server{pool: pool, adminKey: adminKey, env: "live"}).routes(),
 	}
 	go func() {
@@ -50,7 +60,7 @@ func main() {
 		srv.Shutdown(context.Background())
 	}()
 
-	log.Println("control-plane sluša na :8091")
+	log.Printf("control-plane sluša na %s", srv.Addr)
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatal(err)
 	}

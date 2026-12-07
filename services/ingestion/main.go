@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+
+	"github.com/joho/godotenv"
 )
 
 func envOr(key, def string) string {
@@ -17,6 +19,8 @@ func envOr(key, def string) string {
 }
 
 func main() {
+	godotenv.Load("../../.env")
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -40,7 +44,7 @@ func main() {
 		pub:     pub,
 	}
 
-	srv := &http.Server{Addr: ":" + envOr("PORT", "8080"), Handler: a.routes()}
+	srv := &http.Server{Addr: ":" + envOr("INGESTION_PORT", "8092"), Handler: a.routes()}
 	go func() {
 		<-ctx.Done()
 		srv.Shutdown(context.Background())
