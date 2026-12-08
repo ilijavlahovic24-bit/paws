@@ -1,6 +1,7 @@
 go 1.26.0
 
 use (
+	./services/aggregator
 	./services/control-plane
 	./services/ingestion
 	./tools/loadgen
