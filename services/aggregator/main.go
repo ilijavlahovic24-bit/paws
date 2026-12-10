@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -14,6 +15,13 @@ import (
 
 //go:embed migrations/*.up.sql
 var migrationsFS embed.FS
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
 
 func main() {
 	godotenv.Load("../../.env")
@@ -39,8 +47,17 @@ func main() {
 		log.Fatalf("migrations: %v", err)
 	}
 
-	log.Println("aggregator ready")
-	<-ctx.Done()
+	brokers := strings.Split(envOr("KAFKA_BROKERS", "localhost:9092"), ",")
+	st := &store{pool: pool, allowedLateness: defaultAllowedLateness}
+	c, err := newConsumer(brokers, "aggregator", st)
+	if err != nil {
+		log.Fatalf("kafka: %v", err)
+	}
+	defer c.close()
+
+	log.Println("aggregator consuming topic " + usageTopic)
+	c.run(ctx)
+	log.Println("aggregator stopped")
 }
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
