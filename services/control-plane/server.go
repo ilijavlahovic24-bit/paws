@@ -10,9 +10,11 @@ import (
 )
 
 type server struct {
-	pool     *pgxpool.Pool
+	pool     *pgxpool.Pool // owner connection: control schema, migrations
 	adminKey string
 	env      string
+	bs       *billingStore
+	runner   *billingRunner
 }
 
 func (s *server) routes() http.Handler {
@@ -23,6 +25,11 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /admin/tenants", s.admin(s.handleCreateTenant))
 	mux.HandleFunc("POST /admin/tenants/{id}/keys", s.admin(s.handleCreateKey))
 	mux.HandleFunc("POST /internal/verify", s.admin(s.handleVerify))
+
+	mux.HandleFunc("POST /v1/meters", s.tenant(s.handleCreateMeter))
+	mux.HandleFunc("POST /v1/plans", s.tenant(s.handleCreatePlan))
+	mux.HandleFunc("POST /v1/subscriptions", s.tenant(s.handleCreateSubscription))
+	mux.HandleFunc("POST /admin/billing/run", s.admin(s.handleBillingRun))
 	return mux
 }
 

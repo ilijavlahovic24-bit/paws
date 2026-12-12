@@ -24,20 +24,20 @@ func envOr(key, def string) string {
 }
 
 func main() {
-	godotenv.Load("../../.env")
+	godotenv.Load("../../.env") // error ignored on purpose: if the file is missing, the real environment is used
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	// Owner connection: migrations, the control schema and cross-tenant admin reads.
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		log.Fatal("DATABASE_URL nije postavljen")
+		log.Fatal("DATABASE_URL not set")
 	}
 	adminKey := os.Getenv("ADMIN_KEY")
 	if adminKey == "" {
-		log.Fatal("ADMIN_KEY nije postavljen")
+		log.Fatal("ADMIN_KEY not set")
 	}
-
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		log.Fatalf("pgx pool: %v", err)
@@ -48,19 +48,45 @@ func main() {
 		log.Fatalf("ping: %v", err)
 	}
 	if err := migrate(ctx, pool); err != nil {
-		log.Fatalf("migracije: %v", err)
+		log.Fatalf("migrations: %v", err)
 	}
 
-	srv := &http.Server{
-		Addr:    ":" + envOr("CONTROL_PLANE_PORT", "8091"),
-		Handler: (&server{pool: pool, adminKey: adminKey, env: "live"}).routes(),
+	// Application connection: non-owner role, so Row-Level Security applies to billing data.
+	appDSN := os.Getenv("APP_DATABASE_URL")
+	if appDSN == "" {
+		log.Fatal("APP_DATABASE_URL not set")
 	}
+	appPool, err := pgxpool.New(ctx, appDSN)
+	if err != nil {
+		log.Fatalf("app pool: %v", err)
+	}
+	defer appPool.Close()
+	if err := appPool.Ping(ctx); err != nil {
+		log.Fatalf("app ping: %v", err)
+	}
+
+	uc, err := newGRPCUsageClient(envOr("AGGREGATOR_GRPC_ADDR", "localhost:9091"))
+	if err != nil {
+		log.Fatalf("usage client: %v", err)
+	}
+	defer uc.close()
+
+	bs := &billingStore{app: appPool, owner: pool}
+	handler := (&server{
+		pool:     pool,
+		adminKey: adminKey,
+		env:      "live",
+		bs:       bs,
+		runner:   &billingRunner{store: bs, usage: uc},
+	}).routes()
+
+	srv := &http.Server{Addr: ":" + envOr("CONTROL_PLANE_PORT", "8091"), Handler: handler}
 	go func() {
 		<-ctx.Done()
 		srv.Shutdown(context.Background())
 	}()
 
-	log.Printf("control-plane sluša na %s", srv.Addr)
+	log.Printf("control-plane listening on %s", srv.Addr)
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
@@ -110,7 +136,7 @@ func migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		log.Printf("primenjena migracija %s", e.Name())
+		log.Printf("applied migration %s", e.Name())
 	}
 	return nil
 }
