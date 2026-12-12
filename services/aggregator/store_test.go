@@ -11,36 +11,51 @@ import (
 	"github.com/joho/godotenv"
 )
 
+// ownerPool connects as the table owner, which bypasses RLS. Tests use it only
+// for verification queries and cleanup; the store under test uses the app role.
+var ownerPool *pgxpool.Pool
+
+// testStore returns a store connected as the non-owner app role (RLS applies)
+// and a unique tenant ID. Rows of that tenant (and of "<tenant>_b") are removed
+// after the test.
 func testStore(t *testing.T) (*store, string) {
 	t.Helper()
 	godotenv.Load("../../.env")
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set")
+	ownerDSN, appDSN := os.Getenv("DATABASE_URL"), os.Getenv("APP_DATABASE_URL")
+	if ownerDSN == "" || appDSN == "" {
+		t.Skip("DATABASE_URL / APP_DATABASE_URL not set")
 	}
+
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	var err error
+	if ownerPool, err = pgxpool.New(ctx, ownerDSN); err != nil {
+		t.Fatal(err)
+	}
+	appPool, err := pgxpool.New(ctx, appDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	tenant := fmt.Sprintf("ten_test_%d", time.Now().UnixNano())
 	t.Cleanup(func() {
 		for _, tbl := range []string{"events", "aggregates", "late_events"} {
-			pool.Exec(ctx, "DELETE FROM usage."+tbl+" WHERE tenant_id = $1", tenant)
+			ownerPool.Exec(ctx, "DELETE FROM usage."+tbl+" WHERE tenant_id LIKE $1", tenant+"%")
 		}
-		pool.Close()
+		ownerPool.Close()
+		appPool.Close()
 	})
-	return &store{pool: pool, allowedLateness: 24 * time.Hour}, tenant
+	return &store{pool: appPool, allowedLateness: 24 * time.Hour}, tenant
 }
 
+// agg reads one aggregate row (through the owner pool, so no tenant context is needed).
 func agg(t *testing.T, s *store, tenant, meter string, bucket time.Time) (qty, cnt int64) {
 	t.Helper()
-	err := s.pool.QueryRow(context.Background(),
+	err := ownerPool.QueryRow(context.Background(),
 		`SELECT quantity, event_count FROM usage.aggregates
 		 WHERE tenant_id = $1 AND meter = $2 AND bucket_start = $3`,
 		tenant, meter, bucket).Scan(&qty, &cnt)
 	if err != nil {
-		t.Fatalf("agregat %s %v: %v", meter, bucket, err)
+		t.Fatalf("aggregate %s %v: %v", meter, bucket, err)
 	}
 	return
 }
@@ -55,10 +70,10 @@ func TestApplyBatch(t *testing.T) {
 	}
 	batch := []Event{
 		mk("e1", "api_calls", 5, now.Add(-50*time.Minute)), // 11:10
-		mk("e2", "api_calls", 3, now.Add(-10*time.Minute)), // 11:50,
+		mk("e2", "api_calls", 3, now.Add(-10*time.Minute)), // 11:50, same hour as e1
 		mk("e3", "storage_gb", 7, now.Add(5*time.Minute)),  // 12:05
-		mk("e1", "api_calls", 5, now.Add(-50*time.Minute)), // duplicate in same batch
-		mk("e4", "api_calls", 2, now.Add(-72*time.Hour)),   // late event (3 days)
+		mk("e1", "api_calls", 5, now.Add(-50*time.Minute)), // duplicate inside the same batch
+		mk("e4", "api_calls", 2, now.Add(-72*time.Hour)),   // late event (3 days old)
 	}
 
 	res, err := s.applyBatch(ctx, batch)
@@ -66,7 +81,7 @@ func TestApplyBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.Inserted != 4 || res.Duplicates != 1 || res.Late != 1 {
-		t.Fatalf("prvi upis: %+v", res)
+		t.Fatalf("first apply: %+v", res)
 	}
 
 	h11 := time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC)
@@ -80,23 +95,23 @@ func TestApplyBatch(t *testing.T) {
 			t.Fatalf("storage 12h: %d/%d", q, c)
 		}
 		if q, c := agg(t, s, tenant, "api_calls", old); q != 2 || c != 1 {
-			t.Fatalf("kasni prozor: %d/%d", q, c)
+			t.Fatalf("late window: %d/%d", q, c)
 		}
 	}
 	check()
 
-	// Reprocessing the same batch (eg Kafka delivers messages twice): nothing changes.
+	// Re-applying the same batch (e.g. Kafka delivers the messages twice) must change nothing.
 	res, err = s.applyBatch(ctx, batch)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Inserted != 0 || res.Duplicates != 5 || res.Late != 0 {
-		t.Fatalf("drugi upis: %+v", res)
+		t.Fatalf("second apply: %+v", res)
 	}
 	check()
 
 	var lateRows int
-	s.pool.QueryRow(ctx, `SELECT count(*) FROM usage.late_events WHERE tenant_id = $1`, tenant).Scan(&lateRows)
+	ownerPool.QueryRow(ctx, `SELECT count(*) FROM usage.late_events WHERE tenant_id = $1`, tenant).Scan(&lateRows)
 	if lateRows != 1 {
 		t.Fatalf("late_events: %d", lateRows)
 	}

@@ -47,8 +47,21 @@ func main() {
 		log.Fatalf("migrations: %v", err)
 	}
 
+	appDSN := os.Getenv("APP_DATABASE_URL")
+	if appDSN == "" {
+		log.Fatal("APP_DATABASE_URL not set")
+	}
+	appPool, err := pgxpool.New(ctx, appDSN)
+	if err != nil {
+		log.Fatalf("app pool: %v", err)
+	}
+	defer appPool.Close()
+	if err := appPool.Ping(ctx); err != nil {
+		log.Fatalf("app ping: %v", err)
+	}
+
 	brokers := strings.Split(envOr("KAFKA_BROKERS", "localhost:9092"), ",")
-	st := &store{pool: pool, allowedLateness: defaultAllowedLateness}
+	st := &store{pool: appPool, allowedLateness: defaultAllowedLateness}
 	c, err := newConsumer(brokers, "aggregator", st)
 	if err != nil {
 		log.Fatalf("kafka: %v", err)

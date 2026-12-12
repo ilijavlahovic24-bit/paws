@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// Event is a single usage event as the aggregator sees it after decoding.
 type Event struct {
 	TenantID   string
 	EventID    string
@@ -22,12 +23,13 @@ type Event struct {
 }
 
 type applyResult struct {
-	Inserted   int // novi događaji (upisani i agregirani)
-	Duplicates int // već viđeni, preskočeni
-	Late       int // novi događaji koji su kasnili
+	Inserted   int // new events (written and aggregated)
+	Duplicates int // already seen, skipped
+	Late       int // new events that arrived later than allowed
 }
 
 type store struct {
+	// pool must connect as the non-owner application role, otherwise RLS is bypassed.
 	pool            *pgxpool.Pool
 	allowedLateness time.Duration
 }
@@ -43,10 +45,37 @@ type aggVal struct {
 	count    int64
 }
 
-// applyBatch upisuje ceo batch u JEDNOJ transakciji:
-// sirovi događaji (sa deduplikacijom), kasni događaji i satni agregati.
-// Ako bilo šta pukne, ništa se ne upisuje, pa se batch bezbedno ponavlja.
+// applyBatch groups events by tenant and writes each tenant in its own transaction.
+// If one tenant succeeds and a later one fails, the caller retries the whole batch;
+// the already written events are then skipped as duplicates, so retries are safe.
 func (s *store) applyBatch(ctx context.Context, evs []Event) (applyResult, error) {
+	var total applyResult
+
+	byTenant := make(map[string][]Event)
+	var order []string // keeps tenant processing order deterministic
+	for _, e := range evs {
+		if _, ok := byTenant[e.TenantID]; !ok {
+			order = append(order, e.TenantID)
+		}
+		byTenant[e.TenantID] = append(byTenant[e.TenantID], e)
+	}
+
+	for _, t := range order {
+		r, err := s.applyTenant(ctx, t, byTenant[t])
+		if err != nil {
+			return total, err
+		}
+		total.Inserted += r.Inserted
+		total.Duplicates += r.Duplicates
+		total.Late += r.Late
+	}
+	return total, nil
+}
+
+// applyTenant writes the events of ONE tenant in a single transaction:
+// raw events (with deduplication), late events and hourly aggregates.
+// If anything fails nothing is written, so the batch can be safely retried.
+func (s *store) applyTenant(ctx context.Context, tenantID string, evs []Event) (applyResult, error) {
 	var res applyResult
 	if len(evs) == 0 {
 		return res, nil
@@ -56,10 +85,17 @@ func (s *store) applyBatch(ctx context.Context, evs []Event) (applyResult, error
 	if err != nil {
 		return res, err
 	}
-	defer tx.Rollback(ctx) // posle uspešnog Commit-a je bezopasan
+	defer tx.Rollback(ctx) // harmless after a successful Commit
 
-	// 1) Sirovi događaji. RETURNING 1 vrati red samo ako je upis zaista izvršen;
-	// ako je događaj duplikat, nema reda (pgx.ErrNoRows).
+	// Tenant context for Row-Level Security. The third argument (is_local = true)
+	// scopes the setting to this transaction, so it cannot leak to other users of
+	// the same pooled connection.
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantID); err != nil {
+		return res, err
+	}
+
+	// 1) Raw events. RETURNING 1 yields a row only if the insert really happened;
+	// for a duplicate there is no row (pgx.ErrNoRows).
 	lateFlags := make([]bool, len(evs))
 	insert := &pgx.Batch{}
 	for i, e := range evs {
@@ -80,7 +116,7 @@ func (s *store) applyBatch(ctx context.Context, evs []Event) (applyResult, error
 	}
 
 	br := tx.SendBatch(ctx, insert)
-	var fresh []int
+	var fresh []int // indexes of events that were actually inserted
 	for i := range evs {
 		var one int
 		err := br.QueryRow().Scan(&one)
@@ -99,7 +135,7 @@ func (s *store) applyBatch(ctx context.Context, evs []Event) (applyResult, error
 	}
 	res.Inserted = len(fresh)
 
-	// 2) Agregiramo u memoriji samo NOVE događaje; beležimo kasne.
+	// 2) Aggregate only the NEW events in memory and record the late ones.
 	aggs := make(map[aggKey]aggVal)
 	lateBatch := &pgx.Batch{}
 	for _, i := range fresh {
@@ -124,8 +160,8 @@ func (s *store) applyBatch(ctx context.Context, evs []Event) (applyResult, error
 		return res, err
 	}
 
-	// 3) Upsert agregata. Ključeve sortiramo da dve paralelne transakcije
-	// uvek zaključavaju redove istim redosledom (sprečava deadlock).
+	// 3) Upsert the aggregates. Keys are sorted so that two concurrent transactions
+	// always lock rows in the same order (prevents deadlocks).
 	keys := make([]aggKey, 0, len(aggs))
 	for k := range aggs {
 		keys = append(keys, k)
@@ -162,7 +198,7 @@ func (s *store) applyBatch(ctx context.Context, evs []Event) (applyResult, error
 	return res, nil
 }
 
-// execAll šalje sve naredbe u jednom mrežnom putovanju i proverava svaku.
+// execAll sends all statements in one network round trip and checks each result.
 func execAll(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
 	if b.Len() == 0 {
 		return nil
