@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package paws.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Internal query API over the hourly aggregates. Called by the dashboard
+// backend, the billing flow (phase 4) and the AI agent tools.
+service UsageQueryService {
+  // Returns hourly usage buckets of one tenant in the half-open range [from, to).
+  rpc GetUsage(GetUsageRequest) returns (GetUsageResponse);
+}
+
+message GetUsageRequest {
+  string tenant_id = 1;
+  // Empty = all meters.
+  string meter = 2;
+  google.protobuf.Timestamp from = 3;
+  google.protobuf.Timestamp to = 4;
+}
+
+message UsageBucket {
+  string meter = 1;
+  // Start of the hour (UTC), based on event time.
+  google.protobuf.Timestamp bucket_start = 2;
+  int64 quantity = 3;
+  int64 event_count = 4;
+}
+
+message GetUsageResponse {
+  repeated UsageBucket buckets = 1;
+}

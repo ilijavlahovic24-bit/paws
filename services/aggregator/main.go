@@ -5,12 +5,16 @@ import (
 	"embed"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
+	"google.golang.org/grpc"
+
+	pb "github.com/ilijavlahovic24-bit/paws/libs/pb/paws/v1"
 )
 
 //go:embed migrations/*.up.sql
@@ -24,16 +28,16 @@ func envOr(key, def string) string {
 }
 
 func main() {
-	godotenv.Load("../../.env")
+	godotenv.Load("../../.env") // error ignored on purpose: if the file is missing, the real environment is used
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	// Owner connection: used only to run migrations (DDL, roles, RLS policies).
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		log.Fatal("DATABASE_URL not set")
 	}
-
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		log.Fatalf("pgx pool: %v", err)
@@ -47,6 +51,7 @@ func main() {
 		log.Fatalf("migrations: %v", err)
 	}
 
+	// Application connection: a non-owner role, so Row-Level Security applies.
 	appDSN := os.Getenv("APP_DATABASE_URL")
 	if appDSN == "" {
 		log.Fatal("APP_DATABASE_URL not set")
@@ -60,8 +65,25 @@ func main() {
 		log.Fatalf("app ping: %v", err)
 	}
 
-	brokers := strings.Split(envOr("KAFKA_BROKERS", "localhost:9092"), ",")
 	st := &store{pool: appPool, allowedLateness: defaultAllowedLateness}
+
+	// gRPC query API (UsageQueryService).
+	lis, err := net.Listen("tcp", ":"+envOr("AGGREGATOR_GRPC_PORT", "9091"))
+	if err != nil {
+		log.Fatalf("grpc listen: %v", err)
+	}
+	gs := grpc.NewServer()
+	pb.RegisterUsageQueryServiceServer(gs, &queryServer{store: st})
+	go func() {
+		if err := gs.Serve(lis); err != nil {
+			log.Printf("grpc serve: %v", err)
+		}
+	}()
+	defer gs.GracefulStop()
+	log.Println("aggregator gRPC listening on " + lis.Addr().String())
+
+	// Kafka consumer (blocks until ctx is cancelled).
+	brokers := strings.Split(envOr("KAFKA_BROKERS", "localhost:9092"), ",")
 	c, err := newConsumer(brokers, "aggregator", st)
 	if err != nil {
 		log.Fatalf("kafka: %v", err)
