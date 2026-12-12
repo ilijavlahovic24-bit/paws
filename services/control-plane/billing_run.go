@@ -49,14 +49,18 @@ func (r *billingRunner) run(ctx context.Context, periodEnd time.Time) (runResult
 }
 
 // billOne bills one subscription for one period, in three phases:
-//  1. read the plan (short transaction)
-//  2. ask the aggregator for usage (network call, NO transaction open)
+//  1. read plan and billing history (short transaction)
+//  2. ask the aggregator for usage of this period and of the periods to correct (NO transaction open)
 //  3. write the invoice (short transaction)
 func (r *billingRunner) billOne(ctx context.Context, s dueSub, start, end time.Time) (bool, error) {
-	var plan PricePlan
-	var exists bool
+	var (
+		plan   PricePlan
+		exists bool
+		prior  []billedPeriod
+		billed map[billedKey]billedVal
+	)
 	err := r.store.inTenantTx(ctx, s.TenantID, func(tx pgx.Tx) error {
-		// Fast path: skip the aggregator call if the invoice is already there.
+		// Fast path: skip the aggregator calls if the invoice is already there.
 		if err := tx.QueryRow(ctx,
 			`SELECT EXISTS (SELECT 1 FROM billing.invoices WHERE subscription_id = $1 AND period_start = $2)`,
 			s.ID, start).Scan(&exists); err != nil {
@@ -66,7 +70,10 @@ func (r *billingRunner) billOne(ctx context.Context, s dueSub, start, end time.T
 			return nil
 		}
 		var err error
-		plan, err = loadPricePlan(ctx, tx, s.PlanID)
+		if plan, err = loadPricePlan(ctx, tx, s.PlanID); err != nil {
+			return err
+		}
+		prior, billed, err = loadBilledHistory(ctx, tx, s.ID, start)
 		return err
 	})
 	if err != nil {
@@ -85,10 +92,24 @@ func (r *billingRunner) billOne(ctx context.Context, s dueSub, start, end time.T
 		return false, err
 	}
 
+	// Late events for already finalized periods become correction lines in this invoice.
+	periods := make([]periodUsage, 0, len(prior))
+	for _, p := range prior {
+		u, err := r.usage.UsageByMeter(ctx, s.TenantID, p.start, p.end)
+		if err != nil {
+			return false, err
+		}
+		periods = append(periods, periodUsage{start: p.start, usage: u})
+	}
+	corr, err := computeCorrections(plan, periods, billed)
+	if err != nil {
+		return false, err
+	}
+
 	var created bool
 	err = r.store.inTenantTx(ctx, s.TenantID, func(tx pgx.Tx) error {
 		var err error
-		created, err = insertInvoice(ctx, tx, s, start, end, inv)
+		created, err = insertInvoice(ctx, tx, s, start, end, inv, corr)
 		return err
 	})
 	return created, err

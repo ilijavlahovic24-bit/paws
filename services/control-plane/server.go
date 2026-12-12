@@ -15,6 +15,7 @@ type server struct {
 	env      string
 	bs       *billingStore
 	runner   *billingRunner
+	usage    usageQuerier
 }
 
 func (s *server) routes() http.Handler {
@@ -30,6 +31,12 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/plans", s.tenant(s.handleCreatePlan))
 	mux.HandleFunc("POST /v1/subscriptions", s.tenant(s.handleCreateSubscription))
 	mux.HandleFunc("POST /admin/billing/run", s.admin(s.handleBillingRun))
+
+	mux.HandleFunc("GET /v1/usage", s.tenant(s.handleUsage))
+	mux.HandleFunc("GET /v1/invoices", s.tenant(s.handleListInvoices))
+	mux.HandleFunc("GET /v1/invoices/{id}", s.tenant(s.handleGetInvoice))
+	mux.HandleFunc("POST /admin/invoices/{id}/finalize", s.admin(s.handleFinalizeInvoice))
+
 	return mux
 }
 

@@ -56,3 +56,42 @@ func (c *grpcUsageClient) UsageByMeter(ctx context.Context, tenantID string, fro
 	}
 	return out, nil
 }
+
+// UsagePoint is one hourly bucket as returned by GET /v1/usage.
+type UsagePoint struct {
+	Meter       string    `json:"meter"`
+	BucketStart time.Time `json:"bucket_start"`
+	Quantity    int64     `json:"quantity"`
+	EventCount  int64     `json:"event_count"`
+}
+
+// usageQuerier is what the public usage endpoint needs (separate from usageSource,
+// which the billing run uses).
+type usageQuerier interface {
+	Buckets(ctx context.Context, tenantID, meter string, from, to time.Time) ([]UsagePoint, error)
+}
+
+func (c *grpcUsageClient) Buckets(ctx context.Context, tenantID, meter string, from, to time.Time) ([]UsagePoint, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	resp, err := c.client.GetUsage(ctx, &pb.GetUsageRequest{
+		TenantId: tenantID,
+		Meter:    meter,
+		From:     timestamppb.New(from),
+		To:       timestamppb.New(to),
+	})
+	if err != nil {
+		return nil, err // keep the gRPC status so the HTTP layer can map it
+	}
+	out := make([]UsagePoint, 0, len(resp.Buckets))
+	for _, b := range resp.Buckets {
+		out = append(out, UsagePoint{
+			Meter:       b.Meter,
+			BucketStart: b.BucketStart.AsTime(),
+			Quantity:    b.Quantity,
+			EventCount:  b.EventCount,
+		})
+	}
+	return out, nil
+}

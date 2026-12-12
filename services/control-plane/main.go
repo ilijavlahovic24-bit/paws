@@ -78,6 +78,7 @@ func main() {
 		env:      "live",
 		bs:       bs,
 		runner:   &billingRunner{store: bs, usage: uc},
+		usage:    uc,
 	}).routes()
 
 	srv := &http.Server{Addr: ":" + envOr("CONTROL_PLANE_PORT", "8091"), Handler: handler}

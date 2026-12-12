@@ -260,10 +260,85 @@ func loadPricePlan(ctx context.Context, tx pgx.Tx, planID string) (PricePlan, er
 	return plan, rows.Err()
 }
 
-// insertInvoice writes a draft invoice and its lines. It returns false if an invoice
-// for (subscription, period_start) already exists: the idempotency key lives in the
-// database (UNIQUE), so even two concurrent runs cannot create two invoices.
-func insertInvoice(ctx context.Context, tx pgx.Tx, s dueSub, start, end time.Time, inv RatedInvoice) (bool, error) {
+type billedPeriod struct{ start, end time.Time }
+
+// loadBilledHistory returns the last finalized periods of a subscription (oldest first)
+// and everything already billed per (period, meter): the original usage line plus
+// all corrections from later invoices (drafts included, so nothing is billed twice).
+func loadBilledHistory(ctx context.Context, tx pgx.Tx, subID string, before time.Time) ([]billedPeriod, map[billedKey]billedVal, error) {
+	rows, err := tx.Query(ctx,
+		`SELECT period_start, period_end FROM billing.invoices
+		  WHERE subscription_id = $1 AND status = 'finalized' AND period_start < $2
+		  ORDER BY period_start DESC LIMIT $3`, subID, before, correctionLookback)
+	if err != nil {
+		return nil, nil, err
+	}
+	var periods []billedPeriod
+	for rows.Next() {
+		var p billedPeriod
+		if err := rows.Scan(&p.start, &p.end); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		p.start, p.end = p.start.UTC(), p.end.UTC()
+		periods = append(periods, p)
+	}
+	rows.Close() // must be closed before the next query on the same transaction
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	for i, j := 0, len(periods)-1; i < j; i, j = i+1, j-1 { // oldest first
+		periods[i], periods[j] = periods[j], periods[i]
+	}
+
+	billed := make(map[billedKey]billedVal)
+	if len(periods) == 0 {
+		return periods, billed, nil
+	}
+	rows, err = tx.Query(ctx,
+		`SELECT COALESCE(l.corrects_period_start, i.period_start), l.meter,
+		        SUM(l.quantity)::bigint, SUM(l.amount)::bigint
+		   FROM billing.invoice_lines l JOIN billing.invoices i ON i.id = l.invoice_id
+		  WHERE i.subscription_id = $1 AND l.kind IN ('usage', 'correction') AND l.meter IS NOT NULL
+		  GROUP BY 1, 2`, subID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var period time.Time
+		var meter string
+		var v billedVal
+		if err := rows.Scan(&period, &meter, &v.quantity, &v.amount); err != nil {
+			return nil, nil, err
+		}
+		billed[billedKey{period.Unix(), meter}] = v
+	}
+	return periods, billed, rows.Err()
+}
+
+type lineRow struct {
+	kind     string
+	meter    *string
+	desc     string
+	qty      int64
+	amount   int64
+	tiers    []byte
+	corrects *time.Time
+}
+
+// insertInvoice writes a draft invoice with its lines (rated lines first, then corrections).
+// It returns false if an invoice for (subscription, period_start) already exists: the
+// idempotency key lives in the database (UNIQUE), so even concurrent runs cannot duplicate it.
+func insertInvoice(ctx context.Context, tx pgx.Tx, s dueSub, start, end time.Time, inv RatedInvoice, corr []correctionLine) (bool, error) {
+	total := inv.Total
+	for _, c := range corr {
+		var err error
+		if total, err = addSigned(total, c.Amount); err != nil {
+			return false, err
+		}
+	}
+
 	id, err := newID("inv_")
 	if err != nil {
 		return false, err
@@ -274,7 +349,7 @@ func insertInvoice(ctx context.Context, tx pgx.Tx, s dueSub, start, end time.Tim
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)
 		 ON CONFLICT (subscription_id, period_start) DO NOTHING
 		 RETURNING id`,
-		id, s.TenantID, s.ID, start, end, inv.Currency, inv.Total).Scan(&got)
+		id, s.TenantID, s.ID, start, end, inv.Currency, total).Scan(&got)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil // somebody else created it first
 	}
@@ -282,33 +357,39 @@ func insertInvoice(ctx context.Context, tx pgx.Tx, s dueSub, start, end time.Tim
 		return false, err
 	}
 
-	if len(inv.Lines) == 0 {
-		return true, nil
-	}
-	batch := &pgx.Batch{}
-	for i, l := range inv.Lines {
-		kind := "usage"
-		var meter *string
-		if l.Meter == "" {
-			kind = "base_fee"
-		} else {
+	rows := make([]lineRow, 0, len(inv.Lines)+len(corr))
+	for _, l := range inv.Lines {
+		r := lineRow{kind: "base_fee", desc: l.Description, qty: l.Quantity, amount: l.Amount}
+		if l.Meter != "" {
 			m := l.Meter
-			meter = &m
+			r.kind, r.meter = "usage", &m
 		}
-		var tiers []byte
 		if len(l.Tiers) > 0 {
-			if tiers, err = json.Marshal(l.Tiers); err != nil {
+			if r.tiers, err = json.Marshal(l.Tiers); err != nil {
 				return false, err
 			}
 		}
+		rows = append(rows, r)
+	}
+	for _, c := range corr {
+		m, p := c.Meter, c.Period
+		rows = append(rows, lineRow{kind: "correction", meter: &m, desc: c.Description,
+			qty: c.Quantity, amount: c.Amount, corrects: &p})
+	}
+	if len(rows) == 0 {
+		return true, nil
+	}
+
+	batch := &pgx.Batch{}
+	for i, r := range rows {
 		batch.Queue(
 			`INSERT INTO billing.invoice_lines
-			   (invoice_id, line_no, tenant_id, kind, meter, description, quantity, amount, tiers)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			id, i+1, s.TenantID, kind, meter, l.Description, l.Quantity, l.Amount, tiers)
+			   (invoice_id, line_no, tenant_id, kind, meter, description, quantity, amount, tiers, corrects_period_start)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			id, i+1, s.TenantID, r.kind, r.meter, r.desc, r.qty, r.amount, r.tiers, r.corrects)
 	}
 	br := tx.SendBatch(ctx, batch)
-	for range inv.Lines {
+	for range rows {
 		if _, err := br.Exec(); err != nil {
 			br.Close()
 			return false, err
