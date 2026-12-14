@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package paws.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Renders finalized invoices to PDF and stores them in an object store.
+// The service doesn't calculate prices: it only displays what billing computed
+// and verifies that the lines add up to the total.
+service InvoicingService {
+  // Renders the invoice to PDF and stores it. Idempotent by invoice_id: if the PDF
+  // already exists it is not rendered again and created = false is returned.
+  // Errors:
+  //   INVALID_ARGUMENT     - missing fields, or the lines do not add up to total
+  //   FAILED_PRECONDITION  - the invoice is not finalized
+  rpc RenderInvoice(RenderInvoiceRequest) returns (RenderInvoiceResponse);
+
+  // Returns the stored PDF. Errors: NOT_FOUND (also for another tenant's invoice).
+  rpc GetInvoicePdf(GetInvoicePdfRequest) returns (GetInvoicePdfResponse);
+}
+
+message InvoiceLine {
+  int32 line_no = 1;
+  // "base_fee", "usage" or "correction".
+  string kind = 2;
+  // Empty for the base fee.
+  string meter = 3;
+  string description = 4;
+  int64 quantity = 5;
+  // In minor currency units (e.g. cents); negative for credit corrections.
+  int64 amount = 6;
+}
+
+message Invoice {
+  string invoice_id = 1;
+  string tenant_id = 2;
+  // Display name of the customer shown on the invoice.
+  string customer_name = 3;
+  google.protobuf.Timestamp period_start = 4;
+  google.protobuf.Timestamp period_end = 5;
+  // ISO 4217 code, e.g. "USD".
+  string currency = 6;
+  // Must be "finalized".
+  string status = 7;
+  // In minor currency units; must equal the sum of the line amounts.
+  int64 total = 8;
+  repeated InvoiceLine lines = 9;
+  google.protobuf.Timestamp finalized_at = 10;
+}
+
+message RenderInvoiceRequest {
+  Invoice invoice = 1;
+}
+
+message RenderInvoiceResponse {
+  string invoice_id = 1;
+  // Key of the PDF in the object store.
+  string object_key = 2;
+  int64 size_bytes = 3;
+  // false when the PDF already existed (idempotent repeat).
+  bool created = 4;
+}
+
+message GetInvoicePdfRequest {
+  // Tenant comes from the authenticated API key, never from the request body of a public call.
+  string tenant_id = 1;
+  string invoice_id = 2;
+}
+
+message GetInvoicePdfResponse {
+  bytes pdf = 1;
+}
