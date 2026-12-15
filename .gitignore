@@ -30,4 +30,4 @@ gen/
 # IDE / OS
 .idea/
 .vscode/
-.DS_Store
+.DS_Storebin/

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+    <ItemGroup>
+    <!-- The same .proto the Go services use; ProtoRoot makes "paws/v1/invoicing.proto" resolve correctly. -->
+    <Protobuf Include="..\..\..\..\proto\paws\v1\invoicing.proto"
+              ProtoRoot="..\..\..\..\proto"
+              GrpcServices="Server"
+              Link="Protos\paws\v1\invoicing.proto" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Grpc.AspNetCore" Version="2.64.0" />
+  </ItemGroup>
+
+</Project>
