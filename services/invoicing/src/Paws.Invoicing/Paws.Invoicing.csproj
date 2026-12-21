@@ -8,14 +8,12 @@
 
     <ItemGroup>
     <!-- The same .proto the Go services use; ProtoRoot makes "paws/v1/invoicing.proto" resolve correctly. -->
-    <Protobuf Include="..\..\..\..\proto\paws\v1\invoicing.proto"
-              ProtoRoot="..\..\..\..\proto"
-              GrpcServices="Server"
-              Link="Protos\paws\v1\invoicing.proto" />
+    <Protobuf Include="..\..\..\..\proto\paws\v1\invoicing.proto" ProtoRoot="..\..\..\..\proto" GrpcServices="Server" Link="Protos\paws\v1\invoicing.proto" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Grpc.AspNetCore" Version="2.64.0" />
+    <PackageReference Include="QuestPDF" Version="2026.9.2" />
   </ItemGroup>
 
 </Project>
