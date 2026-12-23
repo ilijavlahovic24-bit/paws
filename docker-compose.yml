@@ -49,6 +49,14 @@ services:
     command:
       - /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic usage.events.v1 --partitions 3 --replication-factor 1
     restart: "no"
-
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.55
+    command: server -s3 -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 -s3.config=/etc/seaweedfs/s3.json
+    ports:
+      - "${S3_PORT}:8333"
+    volumes:
+      - seaweed-data:/data
+      - ./seaweedfs-s3.dev.json:/etc/seaweedfs/s3.json:ro  
 volumes:
   pgdata:
+  seaweed-data:
