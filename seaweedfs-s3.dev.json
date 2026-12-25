@@ -1,0 +1,11 @@
+{
+  "identities": [
+    {
+      "name": "paws",
+      "credentials": [
+        { "accessKey": "paws-dev", "secretKey": "paws-dev-secret-change-me" }
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}
