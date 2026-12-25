@@ -27,7 +27,8 @@ public static class InvoiceValidator
     // (this blocks path traversal such as "../other-tenant").
     private static readonly Regex IdRe = new("^[A-Za-z0-9_-]{1,64}$", RegexOptions.Compiled);
     private static readonly Regex CurrencyRe = new("^[A-Z]{3}$", RegexOptions.Compiled);
-
+    /// <summary>True if the id is safe to use inside an object-store key.</summary>
+    public static bool IsSafeId(string id) => IdRe.IsMatch(id);
     public const int MaxLines = 500;
 
     private static InvoiceValidationException Invalid(string msg) => new(ValidationFailure.InvalidArgument, msg);
