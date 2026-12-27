@@ -161,3 +161,13 @@ func (b *billingStore) finalizeInvoice(ctx context.Context, tenantID, invoiceID 
 		return err
 	})
 }
+
+// tenantName is the customer name printed on the invoice. Cross-tenant table, so the owner pool.
+func (b *billingStore) tenantName(ctx context.Context, tenantID string) (string, error) {
+	var name string
+	err := b.owner.QueryRow(ctx, `SELECT name FROM control.tenants WHERE id = $1`, tenantID).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errNotFound
+	}
+	return name, err
+}

@@ -70,7 +70,11 @@ func main() {
 		log.Fatalf("usage client: %v", err)
 	}
 	defer uc.close()
-
+	ic, err := newGRPCInvoicingClient(envOr("INVOICING_GRPC_ADDR", "localhost:9092"))
+	if err != nil {
+		log.Fatalf("invoicing client: %v", err)
+	}
+	defer ic.close()
 	bs := &billingStore{app: appPool, owner: pool}
 	handler := (&server{
 		pool:     pool,

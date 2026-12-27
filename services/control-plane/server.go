@@ -16,6 +16,7 @@ type server struct {
 	bs       *billingStore
 	runner   *billingRunner
 	usage    usageQuerier
+	pdf      pdfBackend
 }
 
 func (s *server) routes() http.Handler {
@@ -37,6 +38,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/invoices/{id}", s.tenant(s.handleGetInvoice))
 	mux.HandleFunc("POST /admin/invoices/{id}/finalize", s.admin(s.handleFinalizeInvoice))
 
+	mux.HandleFunc("GET /v1/invoices/{id}/pdf", s.tenant(s.handleInvoicePDF))
 	return mux
 }
 

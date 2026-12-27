@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
+	pb "github.com/ilijavlahovic24-bit/paws/libs/pb/paws/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -55,6 +58,19 @@ func (s *server) handleGetInvoice(w http.ResponseWriter, r *http.Request, tenant
 	writeJSON(w, http.StatusOK, d)
 }
 
+// renderPDF asks the invoicing service to render and store the PDF. Idempotent on the other side.
+func (s *server) renderPDF(ctx context.Context, tenantID, invoiceID string) error {
+	d, err := s.bs.getInvoice(ctx, tenantID, invoiceID)
+	if err != nil {
+		return err
+	}
+	name, err := s.bs.tenantName(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	return s.pdf.Render(ctx, toPBInvoice(tenantID, name, d))
+}
+
 // handleFinalizeInvoice is an admin action: billing decides when an invoice becomes final.
 func (s *server) handleFinalizeInvoice(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -67,5 +83,57 @@ func (s *server) handleFinalizeInvoice(w http.ResponseWriter, r *http.Request) {
 		writeBillingErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"id": id, "status": "finalized"})
+
+	// The invoice is final now and the PDF is only a derived artifact. If the invoicing
+	// service is down, finalization must not fail: GET /v1/invoices/{id}/pdf renders on demand.
+	pdfState := "ready"
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.renderPDF(ctx, tenantID, id); err != nil {
+		log.Printf("render pdf for %s: %v", id, err)
+		pdfState = "pending"
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"id": id, "status": "finalized", "pdf": pdfState})
+}
+
+func (s *server) handleInvoicePDF(w http.ResponseWriter, r *http.Request, tenantID string) {
+	id := r.PathValue("id")
+	d, err := s.bs.getInvoice(r.Context(), tenantID, id)
+	if err != nil {
+		writeBillingErr(w, err) // 404 for a missing invoice and for another tenant's invoice
+		return
+	}
+	if d.Status != "finalized" {
+		http.Error(w, "invoice is not finalized yet", http.StatusConflict)
+		return
+	}
+
+	pdf, err := fetchOrRender(r.Context(), s.pdf, tenantID, id, func() (*pb.Invoice, error) {
+		name, err := s.bs.tenantName(r.Context(), tenantID)
+		if err != nil {
+			return nil, err
+		}
+		return toPBInvoice(tenantID, name, d), nil
+	})
+	if err != nil {
+		writePDFErr(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", `inline; filename="`+id+`.pdf"`)
+	w.Header().Set("Cache-Control", "private, max-age=3600") // a finalized invoice never changes
+	w.Header().Set("Content-Length", strconv.Itoa(len(pdf)))
+	w.WriteHeader(http.StatusOK)
+	w.Write(pdf)
+}
+
+func writePDFErr(w http.ResponseWriter, err error) {
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded:
+		http.Error(w, "pdf service unavailable, try again", http.StatusServiceUnavailable)
+	default:
+		log.Printf("pdf: %v", err) // details go to the log, never to the caller
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}
 }
