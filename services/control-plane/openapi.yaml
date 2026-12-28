@@ -1,0 +1,387 @@
+openapi: 3.1.0
+info:
+  title: Paws public API
+  version: 1.0.0
+  description: |
+    Tenant-facing REST API of the control-plane. Every call is authenticated with the
+    tenant's API key (Authorization: Bearer paws_live_...). The tenant is always derived
+    from the key, never from the request. Errors are returned as plain text.
+servers:
+  - url: http://localhost:8091
+security:
+  - bearerAuth: []
+
+paths:
+  /v1/me:
+    get:
+      operationId: getMe
+      summary: Tenant and key behind the Authorization header
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/usage:
+    get:
+      operationId: getUsage
+      summary: Hourly usage buckets in the half-open range [from, to), at most 366 days
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: meter, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UsageResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/invoices:
+    get:
+      operationId: listInvoices
+      summary: Invoices of the tenant, newest period first (at most 100)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/invoices/{id}:
+    get:
+      operationId: getInvoice
+      summary: One invoice with its lines (404 also for another tenant's invoice)
+      parameters:
+        - { $ref: "#/components/parameters/InvoiceId" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/invoices/{id}/pdf:
+    get:
+      operationId: getInvoicePdf
+      summary: PDF of a finalized invoice (rendered on demand if it does not exist yet)
+      parameters:
+        - { $ref: "#/components/parameters/InvoiceId" }
+      responses:
+        "200":
+          description: The PDF document
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/keys:
+    get:
+      operationId: listKeys
+      summary: API keys of the tenant (secrets are never returned)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KeyList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/keys/rotate:
+    post:
+      operationId: rotateKey
+      summary: Create a new key; by default the key used for this call is revoked
+      description: The new key is returned once and cannot be retrieved later.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RotateRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RotateResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/keys/{id}:
+    delete:
+      operationId: revokeKey
+      summary: Revoke a key (idempotent). The last active key cannot be revoked.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Revoked (or already revoked) }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/meters:
+    post:
+      operationId: createMeter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MeterInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/plans:
+    post:
+      operationId: createPlan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlanInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/subscriptions:
+    post:
+      operationId: createSubscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SubscriptionInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Tenant API key, e.g. paws_live_<prefix>_<secret>
+
+  parameters:
+    InvoiceId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        text/plain: { schema: { type: string } }
+    Unauthorized:
+      description: Missing, invalid or revoked API key
+      content:
+        text/plain: { schema: { type: string } }
+    NotFound:
+      description: Not found (also returned for objects of another tenant)
+      content:
+        text/plain: { schema: { type: string } }
+    Conflict:
+      description: Conflicts with the current state
+      content:
+        text/plain: { schema: { type: string } }
+    Unavailable:
+      description: A dependency is unavailable, retry later
+      content:
+        text/plain: { schema: { type: string } }
+
+  schemas:
+    Me:
+      type: object
+      required: [tenant_id, tenant_name, key_id]
+      properties:
+        tenant_id: { type: string }
+        tenant_name: { type: string }
+        key_id: { type: string }
+
+    ApiKeyInfo:
+      type: object
+      required: [id, prefix, created_at, current]
+      properties:
+        id: { type: string }
+        prefix: { type: string }
+        created_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time }
+        current: { type: boolean, description: True for the key used in this request }
+
+    KeyList:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items: { $ref: "#/components/schemas/ApiKeyInfo" }
+
+    RotateRequest:
+      type: object
+      properties:
+        revoke_old: { type: boolean, default: true }
+
+    RotateResult:
+      type: object
+      required: [id, key]
+      properties:
+        id: { type: string }
+        key: { type: string, description: The full key, shown only once }
+        revoked_key_id: { type: string }
+
+    UsageBucket:
+      type: object
+      required: [meter, bucket_start, quantity, event_count]
+      properties:
+        meter: { type: string }
+        bucket_start: { type: string, format: date-time }
+        quantity: { type: integer, format: int64 }
+        event_count: { type: integer, format: int64 }
+
+    UsageResponse:
+      type: object
+      required: [buckets]
+      properties:
+        buckets:
+          type: array
+          items: { $ref: "#/components/schemas/UsageBucket" }
+
+    Tier:
+      type: object
+      required: [up_to, unit_price]
+      properties:
+        up_to:
+          type: [integer, "null"]
+          format: int64
+          description: Cumulative inclusive upper bound; null only on the last tier
+        unit_price:
+          type: integer
+          format: int64
+          description: Millionths of a minor currency unit per usage unit
+
+    PriceInput:
+      type: object
+      required: [meter, tiers]
+      properties:
+        meter: { type: string }
+        tiers:
+          type: array
+          items: { $ref: "#/components/schemas/Tier" }
+
+    PlanInput:
+      type: object
+      required: [name, currency, prices]
+      properties:
+        name: { type: string }
+        currency: { type: string, pattern: "^[A-Z]{3}$" }
+        base_fee: { type: integer, format: int64, description: Minor currency units }
+        prices:
+          type: array
+          items: { $ref: "#/components/schemas/PriceInput" }
+
+    MeterInput:
+      type: object
+      required: [name, unit, aggregation]
+      properties:
+        name: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+        unit: { type: string }
+        aggregation: { type: string, enum: [sum] }
+
+    SubscriptionInput:
+      type: object
+      required: [plan_id, period, start]
+      properties:
+        plan_id: { type: string }
+        period: { type: string, enum: [monthly] }
+        start: { type: string, format: date, description: First day of a month }
+
+    IdResponse:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+
+    InvoiceSummary:
+      type: object
+      required: [id, subscription_id, period_start, period_end, currency, status, total]
+      properties:
+        id: { type: string }
+        subscription_id: { type: string }
+        period_start: { type: string, format: date-time }
+        period_end: { type: string, format: date-time, description: Exclusive end of the period }
+        currency: { type: string }
+        status: { type: string, enum: [draft, finalized] }
+        total: { type: integer, format: int64, description: Minor currency units }
+        finalized_at: { type: string, format: date-time }
+
+    TierLine:
+      type: object
+      required: [tier, quantity, unit_price, amount_micro]
+      properties:
+        tier: { type: integer }
+        quantity: { type: integer, format: int64 }
+        unit_price: { type: integer, format: int64 }
+        amount_micro: { type: integer, format: int64 }
+
+    InvoiceLine:
+      type: object
+      required: [line_no, kind, description, quantity, amount]
+      properties:
+        line_no: { type: integer }
+        kind: { type: string, enum: [base_fee, usage, correction] }
+        meter: { type: string }
+        description: { type: string }
+        quantity: { type: integer, format: int64 }
+        amount: { type: integer, format: int64, description: Minor currency units, negative for credits }
+        corrects_period_start: { type: string, format: date-time }
+        tiers:
+          type: array
+          items: { $ref: "#/components/schemas/TierLine" }
+
+    InvoiceDetail:
+      allOf:
+        - $ref: "#/components/schemas/InvoiceSummary"
+        - type: object
+          required: [lines]
+          properties:
+            lines:
+              type: array
+              items: { $ref: "#/components/schemas/InvoiceLine" }
+
+    InvoiceList:
+      type: object
+      required: [invoices]
+      properties:
+        invoices:
+          type: array
+          items: { $ref: "#/components/schemas/InvoiceSummary" }
