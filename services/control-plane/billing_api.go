@@ -8,30 +8,32 @@ import (
 	"time"
 )
 
+/*
 // tenant authenticates a request by API key and passes the tenant ID to the handler.
 // The key lives in the "control" schema, which has no RLS: the tenant is not known
 // until the key is verified (the bootstrap problem), so this uses the owner pool.
-func (s *server) tenant(next func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		key := bearer(r)
-		if key == "" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		tenantID, err := verifyKey(r.Context(), s.pool, key)
-		if errors.Is(err, errInvalidKey) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		if err != nil {
-			log.Printf("verifyKey: %v", err)
-			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		next(w, r, tenantID)
-	}
-}
 
+	func (s *server) tenant(next func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			key := bearer(r)
+			if key == "" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			tenantID, err := verifyKey(r.Context(), s.pool, key)
+			if errors.Is(err, errInvalidKey) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if err != nil {
+				log.Printf("verifyKey: %v", err)
+				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			next(w, r, tenantID)
+		}
+	}
+*/
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
@@ -45,8 +47,12 @@ func writeBillingErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errBadRequest):
 		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, errLastKey):
+		http.Error(w, "cannot revoke the last active key; rotate it instead", http.StatusConflict)
 	case errors.Is(err, errConflict):
 		http.Error(w, "already exists", http.StatusConflict)
+	case errors.Is(err, errKeyRevoked):
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	case errors.Is(err, errNotFound):
 		http.Error(w, "not found", http.StatusNotFound)
 	default:

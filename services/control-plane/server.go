@@ -39,6 +39,12 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /admin/invoices/{id}/finalize", s.admin(s.handleFinalizeInvoice))
 
 	mux.HandleFunc("GET /v1/invoices/{id}/pdf", s.tenant(s.handleInvoicePDF))
+
+	mux.HandleFunc("GET /v1/me", s.keyAuth(s.handleMe))
+	mux.HandleFunc("GET /v1/keys", s.keyAuth(s.handleListKeys))
+	mux.HandleFunc("POST /v1/keys/rotate", s.keyAuth(s.handleRotateKey))
+	mux.HandleFunc("DELETE /v1/keys/{id}", s.keyAuth(s.handleRevokeKey))
+
 	return mux
 }
 

@@ -76,14 +76,19 @@ func main() {
 	}
 	defer ic.close()
 	bs := &billingStore{app: appPool, owner: pool}
-	handler := (&server{
+	origins, err := parseOrigins(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:5173"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	handler := corsMiddleware(origins, (&server{
 		pool:     pool,
 		adminKey: adminKey,
 		env:      "live",
 		bs:       bs,
 		runner:   &billingRunner{store: bs, usage: uc},
 		usage:    uc,
-	}).routes()
+		pdf:      ic,
+	}).routes())
 
 	srv := &http.Server{Addr: ":" + envOr("CONTROL_PLANE_PORT", "8091"), Handler: handler}
 	go func() {
