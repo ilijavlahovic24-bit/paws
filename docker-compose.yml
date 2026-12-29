@@ -14,6 +14,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.139.0
     command: ["--config=/etc/otel-collector.yaml"]
@@ -22,7 +23,12 @@ services:
     ports:
       - "127.0.0.1:4317:4317" # OTLP gRPC
       - "127.0.0.1:4318:4318" # OTLP HTTP
-    depends_on: [tempo]
+    depends_on:
+      tempo:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
 
   tempo:
     image: grafana/tempo:3.1.2
@@ -35,9 +41,16 @@ services:
   prometheus:
     image: prom/prometheus:v3.7.3
     volumes:
-      - ./infra/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/observability/prometheus:/etc/prometheus:ro
     ports:
       - "127.0.0.1:9090:9090"
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    volumes:
+      - ./infra/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "127.0.0.1:9093:9093"
 
   grafana:
     image: grafana/grafana:12.3.0
@@ -85,6 +98,7 @@ services:
     command:
       - /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic usage.events.v1 --partitions 3 --replication-factor 1
     restart: "no"
+
   seaweedfs:
     image: chrislusf/seaweedfs:4.55
     command: server -s3 -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 -s3.config=/etc/seaweedfs/s3.json
@@ -92,7 +106,8 @@ services:
       - "${S3_PORT}:8333"
     volumes:
       - seaweed-data:/data
-      - ./seaweedfs-s3.dev.json:/etc/seaweedfs/s3.json:ro  
+      - ./seaweedfs-s3.dev.json:/etc/seaweedfs/s3.json:ro
+
 volumes:
   pgdata:
   seaweed-data:

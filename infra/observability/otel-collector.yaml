@@ -5,17 +5,20 @@ receivers:
         endpoint: 0.0.0.0:4317
       http:
         endpoint: 0.0.0.0:4318
+  kafkametrics:
+    brokers: ["kafka:19092"] # internal listener
+    scrapers: [consumers]
 
 processors:
-  batch: {} # group telemetry before export
+  batch: {}
 
 exporters:
   otlp/tempo:
     endpoint: tempo:4317
     tls:
-      insecure: true # plain text inside the compose network
+      insecure: true
   prometheus:
-    endpoint: 0.0.0.0:8889 # Prometheus scrapes this
+    endpoint: 0.0.0.0:8889
 
 service:
   pipelines:
@@ -24,6 +27,6 @@ service:
       processors: [batch]
       exporters: [otlp/tempo]
     metrics:
-      receivers: [otlp]
+      receivers: [otlp, kafkametrics]
       processors: [batch]
       exporters: [prometheus]
