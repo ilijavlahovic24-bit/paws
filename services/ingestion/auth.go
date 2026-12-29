@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 var errUnauthorized = errors.New("nevažeći API ključ")
@@ -35,17 +37,21 @@ func newAuthenticator(verifyURL, adminKey string) *authenticator {
 	return &authenticator{
 		verifyURL: verifyURL,
 		adminKey:  adminKey,
-		client:    &http.Client{Timeout: 3 * time.Second},
-		ttl:       30 * time.Second,
-		now:       time.Now,
-		cache:     make(map[string]cacheEntry),
+		client: &http.Client{
+			Timeout: 3 * time.Second,
+			// Adds a client span and sends the traceparent header to control-plane
+			Transport: otelhttp.NewTransport(http.DefaultTransport),
+		},
+		ttl:   30 * time.Second,
+		now:   time.Now,
+		cache: make(map[string]cacheEntry),
 	}
 }
 
-// autenticate returns the tenant ID. errUnauthorized means 401, any other error means 503.
+// authenticate returns the tenant ID. errUnauthorized means 401, any other error means 503.
 func (a *authenticator) authenticate(ctx context.Context, key string) (string, error) {
 	sum := sha256.Sum256([]byte(key))
-	ck := hex.EncodeToString(sum[:]) // u kešu ne držimo sirov ključ
+	ck := hex.EncodeToString(sum[:]) // the raw key is never cached
 
 	a.mu.Lock()
 	if e, ok := a.cache[ck]; ok && a.now().Before(e.expires) {
