@@ -1,5 +1,9 @@
 using DotNetEnv;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using OpenTelemetry;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using Paws.Invoicing.Rendering;
 using Paws.Invoicing.Services;
 using Paws.Invoicing.Storage;
@@ -52,6 +56,18 @@ builder.WebHost.ConfigureKestrel(o =>
     o.ListenAnyIP(port, listen => listen.Protocols = HttpProtocols.Http2));
 
 builder.Services.AddGrpc();
+
+// Traces and metrics. Endpoint comes from OTEL_EXPORTER_OTLP_ENDPOINT.
+builder.Services.AddOpenTelemetry()
+    .ConfigureResource(r => r.AddService("invoicing"))
+    .WithTracing(t => t
+        .AddAspNetCoreInstrumentation()   // incoming gRPC calls
+        .AddHttpClientInstrumentation())  // outgoing S3 calls
+    .WithMetrics(m => m
+        .AddAspNetCoreInstrumentation()
+        .AddHttpClientInstrumentation())
+    .UseOtlpExporter();
+
 builder.Services.AddSingleton(S3Options.FromEnvironment());
 builder.Services.AddSingleton<IObjectStore, S3ObjectStore>();
 builder.Services.AddSingleton<InvoiceService>();

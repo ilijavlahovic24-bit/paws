@@ -36,7 +36,7 @@ func verifyKeyInfo(ctx context.Context, pool *pgxpool.Pool, key string) (authInf
 	var info authInfo
 	prefix, secret, err := parseKey(key)
 	if err != nil {
-		return info, err
+		return info, errInvalidKey // malformed key is a client error
 	}
 	var hash []byte
 	err = pool.QueryRow(ctx,

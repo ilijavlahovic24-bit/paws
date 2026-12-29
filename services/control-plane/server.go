@@ -3,6 +3,8 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -106,8 +108,14 @@ func (s *server) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tid, err := verifyKey(r.Context(), s.pool, in.Key)
-	if err != nil {
+	if errors.Is(err, errInvalidKey) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_key"})
+		return
+	}
+	if err != nil {
+		// System failure, not a bad key: it must show up as 5xx
+		slog.ErrorContext(r.Context(), "key verification unavailable", "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"tenant_id": tid})
