@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 
 	pb "github.com/ilijavlahovic24-bit/paws/libs/pb/paws/v1"
 	"google.golang.org/grpc/codes"
@@ -29,7 +29,7 @@ func (q *queryServer) GetUsage(ctx context.Context, req *pb.GetUsageRequest) (*p
 	}
 	if err != nil {
 		// Details go to the log, never to the caller.
-		log.Printf("GetUsage: %v", err)
+		slog.ErrorContext(ctx, "GetUsage failed", "error", err)
 		return nil, status.Error(codes.Internal, "internal error")
 	}
 

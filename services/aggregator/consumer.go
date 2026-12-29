@@ -3,13 +3,25 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
+	telemetry "github.com/ilijavlahovic24-bit/paws/libs/otel"
 )
 
 const usageTopic = "usage.events.v1"
+
+// Time from produce to database write. Prometheus: paws_aggregator_delay_seconds
+var processingDelay, _ = otel.Meter("aggregator").Float64Histogram("paws.aggregator.delay",
+	metric.WithUnit("s"),
+	metric.WithExplicitBucketBoundaries(0.1, 0.5, 1, 5, 10, 30, 60, 300))
 
 // wireEvent corresponds to the TenantUsageEvent wrapper that writes the ingestion.
 type wireEvent struct {
@@ -47,6 +59,39 @@ func decode(r *kgo.Record) (Event, bool) {
 	}, true
 }
 
+// remoteContext restores the producer's trace context from record headers.
+func remoteContext(base context.Context, r *kgo.Record) context.Context {
+	h := make(map[string]string, len(r.Headers))
+	for _, x := range r.Headers {
+		h[x.Key] = string(x.Value)
+	}
+	return telemetry.Extract(base, h)
+}
+
+// startBatchSpan continues the trace of the first record and links the other traces.
+func startBatchSpan(ctx context.Context, recs []*kgo.Record) (context.Context, trace.Span) {
+	parent := remoteContext(ctx, recs[0])
+	seen := map[trace.TraceID]bool{trace.SpanContextFromContext(parent).TraceID(): true}
+
+	var links []trace.Link
+	for _, r := range recs[1:] {
+		sc := trace.SpanContextFromContext(remoteContext(context.Background(), r))
+		if sc.IsValid() && !seen[sc.TraceID()] {
+			seen[sc.TraceID()] = true
+			links = append(links, trace.Link{SpanContext: sc})
+		}
+	}
+
+	return otel.Tracer("aggregator").Start(parent, "process "+usageTopic,
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithLinks(links...),
+		trace.WithAttributes(
+			attribute.String("messaging.system", "kafka"),
+			attribute.String("messaging.destination.name", usageTopic),
+			attribute.Int("messaging.batch.message_count", len(recs)),
+		))
+}
+
 type consumer struct {
 	client *kgo.Client
 	store  *store
@@ -80,35 +125,49 @@ func (c *consumer) run(ctx context.Context) {
 			return
 		}
 		fetches.EachError(func(topic string, part int32, err error) {
-			log.Printf("fetch %s/%d: %v", topic, part, err)
+			slog.Error("fetch failed", "topic", topic, "partition", part, "error", err)
 		})
 
-		recs := fetches.Records()
-		if len(recs) > 0 {
-			evs := make([]Event, 0, len(recs))
-			skipped := 0
-			for _, r := range recs {
-				if e, ok := decode(r); ok {
-					evs = append(evs, e)
-				} else {
-					skipped++
-					log.Printf("skipping invalid message %s/%d/%d", r.Topic, r.Partition, r.Offset)
-				}
-			}
-
-			res, ok := c.applyWithRetry(ctx, evs)
-			if !ok { // ctx cancelled during retries: don't commit anything
+		if recs := fetches.Records(); len(recs) > 0 {
+			if !c.processBatch(ctx, recs) {
 				c.client.AllowRebalance()
 				return
 			}
-			if err := c.client.CommitRecords(ctx, recs...); err != nil {
-				log.Printf("commit offset: %v (batch will be retried, deduplication will neutralize it)", err)
-			}
-			log.Printf("batch: poruka=%d novih=%d duplikata=%d kasnih=%d preskočeno=%d",
-				len(recs), res.Inserted, res.Duplicates, res.Late, skipped)
 		}
 		c.client.AllowRebalance()
 	}
+}
+
+// processBatch returns false if the context was cancelled during retries.
+func (c *consumer) processBatch(ctx context.Context, recs []*kgo.Record) bool {
+	ctx, span := startBatchSpan(ctx, recs)
+	defer span.End()
+
+	evs := make([]Event, 0, len(recs))
+	skipped := 0
+	for _, r := range recs {
+		if e, ok := decode(r); ok {
+			evs = append(evs, e)
+		} else {
+			skipped++
+			slog.WarnContext(ctx, "skipping invalid message",
+				"topic", r.Topic, "partition", r.Partition, "offset", r.Offset)
+		}
+	}
+
+	res, ok := c.applyWithRetry(ctx, evs)
+	if !ok { // don't commit anything
+		return false
+	}
+	for _, r := range recs {
+		processingDelay.Record(ctx, time.Since(r.Timestamp).Seconds())
+	}
+	if err := c.client.CommitRecords(ctx, recs...); err != nil {
+		slog.ErrorContext(ctx, "commit offset failed, batch will be retried", "error", err)
+	}
+	slog.InfoContext(ctx, "batch processed", "messages", len(recs), "new", res.Inserted,
+		"duplicates", res.Duplicates, "late", res.Late, "skipped", skipped)
+	return true
 }
 
 // applyWithRetry retries the same batch with an exponential backoff until the database accepts it.
@@ -120,9 +179,12 @@ func (c *consumer) applyWithRetry(ctx context.Context, evs []Event) (applyResult
 		if err == nil {
 			return res, true
 		}
-		log.Printf("writing batch failed: %v (retrying in %s)", err, backoff)
+		span := trace.SpanFromContext(ctx)
+		span.RecordError(err)
+		slog.ErrorContext(ctx, "writing batch failed", "error", err, "retry_in", backoff.String())
 		select {
 		case <-ctx.Done():
+			span.SetStatus(codes.Error, "batch not written")
 			return res, false
 		case <-time.After(backoff):
 		}

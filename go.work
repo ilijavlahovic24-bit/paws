@@ -2,7 +2,6 @@ go 1.26.0
 
 use (
 	./libs
-	./libs/otel
 	./services/aggregator
 	./services/control-plane
 	./services/ingestion

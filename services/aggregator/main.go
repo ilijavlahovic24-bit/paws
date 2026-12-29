@@ -3,17 +3,23 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
+	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 
+	telemetry "github.com/ilijavlahovic24-bit/paws/libs/otel"
 	pb "github.com/ilijavlahovic24-bit/paws/libs/pb/paws/v1"
 )
 
@@ -27,42 +33,73 @@ func envOr(key, def string) string {
 	return def
 }
 
+// newPool creates a pgx pool that records a span for every query.
+func newPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnConfig.Tracer = otelpgx.NewTracer()
+	return pgxpool.NewWithConfig(ctx, cfg)
+}
+
 func main() {
 	godotenv.Load("../../.env") // error ignored on purpose: if the file is missing, the real environment is used
 
+	slog.SetDefault(slog.New(telemetry.NewLogHandler(slog.NewJSONHandler(os.Stdout, nil))))
+
+	// log.Fatal only here, so that all defers inside run() execute first
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
+	// Registered first, so it runs last and flushes everything
+	shutdownTelemetry, err := telemetry.Init(context.Background(), "aggregator")
+	if err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTelemetry(flushCtx); err != nil {
+			slog.Warn("telemetry flush failed", "error", err)
+		}
+	}()
 
 	// Owner connection: used only to run migrations (DDL, roles, RLS policies).
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		log.Fatal("DATABASE_URL not set")
+		return errors.New("DATABASE_URL not set")
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := newPool(ctx, dsn)
 	if err != nil {
-		log.Fatalf("pgx pool: %v", err)
+		return fmt.Errorf("pgx pool: %w", err)
 	}
 	defer pool.Close()
-
 	if err := pool.Ping(ctx); err != nil {
-		log.Fatalf("ping: %v", err)
+		return fmt.Errorf("ping: %w", err)
 	}
 	if err := migrate(ctx, pool); err != nil {
-		log.Fatalf("migrations: %v", err)
+		return fmt.Errorf("migrations: %w", err)
 	}
 
 	// Application connection: a non-owner role, so Row-Level Security applies.
 	appDSN := os.Getenv("APP_DATABASE_URL")
 	if appDSN == "" {
-		log.Fatal("APP_DATABASE_URL not set")
+		return errors.New("APP_DATABASE_URL not set")
 	}
-	appPool, err := pgxpool.New(ctx, appDSN)
+	appPool, err := newPool(ctx, appDSN)
 	if err != nil {
-		log.Fatalf("app pool: %v", err)
+		return fmt.Errorf("app pool: %w", err)
 	}
 	defer appPool.Close()
 	if err := appPool.Ping(ctx); err != nil {
-		log.Fatalf("app ping: %v", err)
+		return fmt.Errorf("app ping: %w", err)
 	}
 
 	st := &store{pool: appPool, allowedLateness: defaultAllowedLateness}
@@ -70,29 +107,30 @@ func main() {
 	// gRPC query API (UsageQueryService).
 	lis, err := net.Listen("tcp", ":"+envOr("AGGREGATOR_GRPC_PORT", "9091"))
 	if err != nil {
-		log.Fatalf("grpc listen: %v", err)
+		return fmt.Errorf("grpc listen: %w", err)
 	}
-	gs := grpc.NewServer()
+	gs := grpc.NewServer(grpc.StatsHandler(otelgrpc.NewServerHandler()))
 	pb.RegisterUsageQueryServiceServer(gs, &queryServer{store: st})
 	go func() {
 		if err := gs.Serve(lis); err != nil {
-			log.Printf("grpc serve: %v", err)
+			slog.Error("grpc serve", "error", err)
 		}
 	}()
 	defer gs.GracefulStop()
-	log.Println("aggregator gRPC listening on " + lis.Addr().String())
+	slog.Info("aggregator gRPC listening", "addr", lis.Addr().String())
 
 	// Kafka consumer (blocks until ctx is cancelled).
 	brokers := strings.Split(envOr("KAFKA_BROKERS", "localhost:9092"), ",")
 	c, err := newConsumer(brokers, "aggregator", st)
 	if err != nil {
-		log.Fatalf("kafka: %v", err)
+		return fmt.Errorf("kafka: %w", err)
 	}
 	defer c.close()
 
-	log.Println("aggregator consuming topic " + usageTopic)
+	slog.Info("aggregator consuming", "topic", usageTopic)
 	c.run(ctx)
-	log.Println("aggregator stopped")
+	slog.Info("aggregator stopped")
+	return nil
 }
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
