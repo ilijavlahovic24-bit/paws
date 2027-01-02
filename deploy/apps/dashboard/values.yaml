@@ -1,5 +1,5 @@
 image:
   repository: ghcr.io/ilijavlahovic24-bit/paws-dashboard
-  tag: dev
+  tag: ca7b943b8d6e7498584463fc9a1e2095de8ada72
 port: 8080
 envSecret: ""
