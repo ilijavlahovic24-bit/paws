@@ -1,0 +1,24 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata: { name: services, namespace: argocd }
+spec:
+  generators:
+    - list:
+        elements:
+          - { name: ingestion }
+          - { name: control-plane }
+          - { name: aggregator }
+          - { name: invoicing }
+          - { name: dashboard }
+  template:
+    metadata: { name: "{{name}}" }
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/ilijavlahovic24-bit/paws.git
+        targetRevision: main
+        path: deploy/charts/service
+        helm:
+          valueFiles: ["../../apps/{{name}}/values.yaml"]
+      destination: { server: https://kubernetes.default.svc, namespace: paws }
+      syncPolicy: { automated: { prune: true, selfHeal: true } }

@@ -1,0 +1,5 @@
+image:
+  repository: ghcr.io/ilijavlahovic24-bit/paws-ingestion
+  tag: dev
+port: 8092
+envSecret: paws-env

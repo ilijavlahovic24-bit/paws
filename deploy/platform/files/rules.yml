@@ -1,0 +1,32 @@
+groups:
+  - name: slo
+    rules:
+      - record: ingestion:error_ratio:5m
+        expr: (sum(rate(http_server_request_duration_seconds_count{job="ingestion",http_response_status_code=~"5.."}[5m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{job="ingestion"}[5m]))
+      - record: ingestion:error_ratio:1h
+        expr: (sum(rate(http_server_request_duration_seconds_count{job="ingestion",http_response_status_code=~"5.."}[1h])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{job="ingestion"}[1h]))
+      - record: ingestion:error_ratio:30m
+        expr: (sum(rate(http_server_request_duration_seconds_count{job="ingestion",http_response_status_code=~"5.."}[30m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{job="ingestion"}[30m]))
+      - record: ingestion:error_ratio:6h
+        expr: (sum(rate(http_server_request_duration_seconds_count{job="ingestion",http_response_status_code=~"5.."}[6h])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{job="ingestion"}[6h]))
+
+      - alert: IngestionErrorBudgetFastBurn
+        expr: ingestion:error_ratio:5m > (14.4 * 0.001) and ingestion:error_ratio:1h > (14.4 * 0.001)
+        for: 2m
+        labels: { severity: page }
+      - alert: IngestionErrorBudgetSlowBurn
+        expr: ingestion:error_ratio:30m > (6 * 0.001) and ingestion:error_ratio:6h > (6 * 0.001)
+        for: 15m
+        labels: { severity: ticket }
+      - alert: IngestionSlow
+        expr: 1 - sum(rate(http_server_request_duration_seconds_bucket{job="ingestion",le="0.25"}[5m])) / sum(rate(http_server_request_duration_seconds_count{job="ingestion"}[5m])) > 0.01
+        for: 5m
+        labels: { severity: ticket }
+      - alert: UsageProcessingDelayed
+        expr: 1 - sum(rate(paws_aggregator_delay_seconds_bucket{le=~"30(\\.0)?"}[5m])) / sum(rate(paws_aggregator_delay_seconds_count[5m])) > 0.01
+        for: 5m
+        labels: { severity: ticket }
+      - alert: ConsumerLagHigh
+        expr: max by (group, topic) ({__name__=~"kafka_consumer_group_lag_sum.*"}) > 1000
+        for: 5m
+        labels: { severity: page }

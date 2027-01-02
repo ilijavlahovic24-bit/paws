@@ -1,0 +1,5 @@
+image:
+  repository: ghcr.io/ilijavlahovic24-bit/paws-invoicing
+  tag: dev
+port: 9095
+envSecret: paws-env

@@ -1,0 +1,11 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: { name: paws, namespace: argocd }
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ilijavlahovic24-bit/paws.git
+    targetRevision: main
+    path: deploy/argocd/apps
+  destination: { server: https://kubernetes.default.svc, namespace: argocd }
+  syncPolicy: { automated: { prune: true, selfHeal: true } }

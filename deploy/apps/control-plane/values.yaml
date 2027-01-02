@@ -1,0 +1,5 @@
+image:
+  repository: ghcr.io/ilijavlahovic24-bit/paws-control-plane
+  tag: dev
+port: 8091
+envSecret: paws-env

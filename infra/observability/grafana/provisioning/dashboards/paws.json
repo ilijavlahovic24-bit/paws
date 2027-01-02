@@ -1,0 +1,16 @@
+{
+  "uid": "paws-slo",
+  "title": "PAWS SLO",
+  "time": { "from": "now-1h", "to": "now" },
+  "refresh": "10s",
+  "panels": [
+    { "id": 1, "type": "timeseries", "title": "Requests per second", "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (job) (rate(http_server_request_duration_seconds_count[1m]))" }] },
+    { "id": 2, "type": "timeseries", "title": "Ingestion error ratio", "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "targets": [{ "expr": "ingestion:error_ratio:5m" }] },
+    { "id": 3, "type": "timeseries", "title": "Ingestion p99 latency (s)", "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "targets": [{ "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=\"ingestion\"}[5m])))" }] },
+    { "id": 4, "type": "timeseries", "title": "Consumer lag", "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "targets": [{ "expr": "{__name__=~\"kafka_consumer_group_lag_sum.*\"}" }] }
+  ]
+}
